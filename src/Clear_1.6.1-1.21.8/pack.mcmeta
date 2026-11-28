@@ -1,0 +1,10 @@
+{
+  "pack": {
+    "pack_format": 64,
+    "supported_formats": {
+      "min_inclusive": 1,
+      "max_inclusive": 64
+    },
+    "description": "§cby §6Noxtor7171\n§fDenser Snow"
+  }
+}
