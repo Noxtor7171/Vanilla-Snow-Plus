@@ -1,0 +1,73 @@
+name: Build release zip on new Minecraft version
+
+on:
+  workflow_dispatch:
+    inputs:
+      mc_version:
+        description: 'Stable MC release (e.g. 26.4.1)'
+        required: true
+        type: string
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get pack_format from Mojang
+        id: pf
+        env:
+          MC_VERSION: ${{ inputs.mc_version }}
+        run: |
+          PF=$(python3 - <<'PY'
+          import json, urllib.request, zipfile, io, os
+          ver = os.environ['MC_VERSION']
+          mf = json.loads(urllib.request.urlopen('https://piston-meta.mojang.com/mc/game/version_manifest_v2.json').read())
+          url = next(v['url'] for v in mf['versions'] if v['id'] == ver)
+          vm = json.loads(urllib.request.urlopen(url).read())
+          jar = urllib.request.urlopen(vm['downloads']['client']['url']).read()
+          z = zipfile.ZipFile(io.BytesIO(jar))
+          n = next(x for x in z.namelist() if x.endswith('version.json'))
+          print(json.loads(z.read(n))['pack_version']['resource_major'])
+          PY
+          )
+          echo "pack_format=$PF" >> $GITHUB_OUTPUT
+
+      - name: Dedupe — skip if release exists
+        id: dedupe
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ inputs.mc_version }}
+        run: |
+          if gh release list --repo ${{ github.repository }} | grep -qw "$VERSION"; then
+            echo "exists=true" >> $GITHUB_OUTPUT
+          else
+            echo "exists=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Build zip with safety check
+        if: steps.dedupe.outputs.exists == 'false'
+        env:
+          PF: ${{ steps.pf.outputs.pack_format }}
+          VERSION: ${{ inputs.mc_version }}
+        run: |
+          python3 scripts/auto_version.py --new-version "$VERSION" --pack-format "$PF"
+
+      - name: Create GitHub Release (FIRST)
+        if: steps.dedupe.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ inputs.mc_version }}
+        run: |
+          for zip in dist/*.zip; do
+            base=$(basename "$zip" .zip)
+            gh release create "$VERSION-$base" --repo ${{ github.repository }} \
+              --title "$base $VERSION" \
+              --notes "Added support for $VERSION" "$zip" || exit 1
+          done
+
+      # NO Modrinth token here — publishing to Modrinth is done LOCALLY
+      # by the reporter with publish_resource_packs_modrinth.py.
+      # The PAT stays on the reporter's machine only.
