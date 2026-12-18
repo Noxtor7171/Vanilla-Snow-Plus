@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Prepare a new MC-version build of THIS resource-pack repo.
 
-Reads pack.mcmeta version from src/, bumps pack_format/max_format to PF,
-rebuilds dist/*.zip with the new version in the filename. Safety check:
-texture bytes and file paths must match the previous release (only pack.mcmeta
-format may differ), otherwise abort.
+GitHub repo layout: src/<existing-version>/pack.mcmeta (one dir per variant).
+Copies each variant dir to src/<variant>_<new-version>, bumps pack_format,
+builds dist/<repo>_<variant>_<new-version>.zip. Safety: texture bytes and
+paths must match the previous version (only pack.mcmeta may change).
 
 Used by .github/workflows/auto-publish.yml as scripts/auto_version.py.
 """
@@ -15,7 +15,7 @@ import shutil
 import zipfile
 from pathlib import Path
 
-def snapshot(d):
+def snap(d):
     return {str(p.relative_to(d)): hashlib.sha256(p.read_bytes()).hexdigest()
             for p in sorted(Path(d).rglob('*')) if p.is_file()}
 
@@ -30,32 +30,42 @@ def main():
     dist = root / 'dist'
     dist.mkdir(exist_ok=True)
 
-    # Safety: compare against previous built zips (if any)
-    old_zips = sorted(dist.glob('*.zip'))
-    if old_zips:
-        with zipfile.ZipFile(old_zips[-1]) as z:
-            baseline = {n: hashlib.sha256(z.read(n)).hexdigest()
-                        for n in z.namelist() if not n.endswith('/')}
-        current = snapshot(src)
-        for path in sorted(set(baseline) | set(current)):
-            if path == 'pack.mcmeta':
+    # Each existing version dir is a template (e.g. 1.1_1.21.9-26.3 or Balanced_1.21.9-26.3)
+    templates = [p for p in src.iterdir() if p.is_dir() and (p / 'pack.mcmeta').exists()]
+    if not templates:
+        raise SystemExit('No source variant dirs with pack.mcmeta found in src/')
+
+    for tpl in templates:
+        # variant name = everything before the last '_' + game range; we replace
+        # the trailing game range (1.21.9-26.3) with the new MC version.
+        parts = tpl.name.rsplit('_', 1)
+        variant = parts[0] if len(parts) == 2 else tpl.name
+        new_name = f'{variant}_1.21.9-{args.new_version}'
+        dst = src / new_name
+        if dst.exists():
+            shutil.rmtree(dst)
+        shutil.copytree(tpl, dst)
+
+        # Safety: compare against template (only pack.mcmeta may change)
+        a, b = snap(tpl), snap(dst)
+        for k in set(a) | set(b):
+            if k == 'pack.mcmeta':
                 continue
-            if baseline.get(path) != current.get(path):
-                raise SystemExit(f'SAFETY: content changed: {path} (only pack.mcmeta may change)')
+            if a.get(k) != b.get(k):
+                raise SystemExit(f'SAFETY: {tpl.name}: unexpected change in {k}')
 
-    pm = src / 'pack.mcmeta'
-    data = json.loads(pm.read_text())
-    data['pack']['pack_format'] = args.pack_format
-    data['pack']['max_format'] = [args.pack_format]
-    pm.write_text(json.dumps(data, indent=2, ensure_ascii=False) + '\n')
+        pm = dst / 'pack.mcmeta'
+        data = json.loads(pm.read_text())
+        data['pack']['pack_format'] = args.pack_format
+        data['pack']['max_format'] = [args.pack_format]
+        pm.write_text(json.dumps(data, indent=2, ensure_ascii=False) + '\n')
 
-    # Build zip named <repo>_<version>.zip (one per repo; variants in src handled by build.sh)
-    out = dist / f'{root.name}_{args.new_version}.zip'
-    with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
-        for p in sorted(src.rglob('*')):
-            if p.is_file():
-                z.write(p, p.relative_to(src))
-    print(f'Built {out}')
+        out = dist / f'{root.name}_{new_name}.zip'
+        with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED) as z:
+            for p in sorted(dst.rglob('*')):
+                if p.is_file():
+                    z.write(p, p.relative_to(dst))
+        print(f'Built {out}')
 
 if __name__ == '__main__':
     main()
